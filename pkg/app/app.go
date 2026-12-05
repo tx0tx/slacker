@@ -90,6 +90,10 @@ type Config struct {
 	TokenRotation   bool     `json:"token_rotation,omitempty"`
 	OrgDeploy       bool     `json:"org_deploy,omitempty"`
 
+	// AssistantDescription turns on the AI assistant view; SuggestedPrompts are offered in it.
+	AssistantDescription string            `json:"assistant_description,omitempty"`
+	SuggestedPrompts     []SuggestedPrompt `json:"suggested_prompts,omitempty"`
+
 	// ExtraBotScopes and ExtraUserScopes add scopes no declared feature implies.
 	ExtraBotScopes  []string `json:"extra_bot_scopes,omitempty"`
 	ExtraUserScopes []string `json:"extra_user_scopes,omitempty"`
@@ -269,6 +273,35 @@ func MessagesTab() Option { return func(a *App) { a.cfg.MessagesTab = true } }
 // RedirectURLs sets the OAuth redirect URLs for distributed apps.
 func RedirectURLs(urls ...string) Option {
 	return func(a *App) { a.cfg.RedirectURLs = append(a.cfg.RedirectURLs, urls...) }
+}
+
+// SuggestedPrompt is a prompt the assistant view offers before the user types.
+type SuggestedPrompt struct {
+	Title   string `json:"title"`
+	Message string `json:"message"`
+}
+
+// Assistant turns on the AI assistant view (the split-view thread users open from the top
+// bar) with description and up to four suggested prompts, and adds assistant:write. Handle
+// threads with OnEvent("assistant_thread_started", ...) and OnEvent("message", ...) with
+// ConversationTypes(IM).
+func Assistant(description string, prompts ...SuggestedPrompt) Option {
+	return func(a *App) {
+		a.cfg.AssistantDescription = description
+		a.cfg.SuggestedPrompts = append(a.cfg.SuggestedPrompts, prompts...)
+	}
+}
+
+// OnFunction runs h for the custom workflow step callbackID and subscribes to
+// function_executed; the router completes the step with h's outputs or error. Declare the
+// step's inputs and outputs in the app settings.
+func OnFunction(callbackID string, h events.FunctionHandler) Option {
+	return func(a *App) {
+		a.router.OnFunction(callbackID, h)
+		if !slices.Contains(a.cfg.BotEvents, "function_executed") {
+			a.cfg.BotEvents = append(a.cfg.BotEvents, "function_executed")
+		}
+	}
 }
 
 // TokenRotation turns on token rotation: access tokens then expire after twelve hours.

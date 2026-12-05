@@ -311,3 +311,29 @@ func TestRouterOptionsAndShutdown(t *testing.T) {
 		t.Fatal("OnError not called")
 	}
 }
+
+func TestAssistantAndFunctionInManifest(t *testing.T) {
+	a := app.New("Helper",
+		app.SocketMode(),
+		app.Assistant("Answers deploy questions", app.SuggestedPrompt{Title: "Status", Message: "What is deployed?"}),
+		app.OnFunction("triage", func(context.Context, *events.FunctionExecuted) (map[string]any, error) { return nil, nil }),
+	)
+
+	m, err := a.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	av := m.Features.AssistantView
+	if av == nil || av.AssistantDescription != "Answers deploy questions" || len(av.SuggestedPrompts) != 1 {
+		t.Fatalf("assistant view %+v", av)
+	}
+
+	if !slices.Contains(m.OAuthConfig.Scopes.Bot, app.ScopeAssistantWrite) {
+		t.Fatalf("bot scopes %v", m.OAuthConfig.Scopes.Bot)
+	}
+
+	if !slices.Contains(m.Settings.EventSubscriptions.BotEvents, "function_executed") {
+		t.Fatalf("bot events %v", m.Settings.EventSubscriptions.BotEvents)
+	}
+}

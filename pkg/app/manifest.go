@@ -27,6 +27,9 @@ const (
 	// ScopeIncomingWebhook is needed to post through an incoming webhook
 	// (docs.slack.dev/reference/scopes/incoming-webhook).
 	ScopeIncomingWebhook = "incoming-webhook"
+	// ScopeAssistantWrite is needed for the assistant view
+	// (docs.slack.dev/reference/scopes/assistant.write).
+	ScopeAssistantWrite = "assistant:write"
 	// ScopeConnectionsWrite is the app-level token scope Socket Mode needs. App-level tokens
 	// are created in the app settings and are not part of the manifest.
 	ScopeConnectionsWrite = "connections:write"
@@ -66,6 +69,9 @@ func (a *App) Scopes() ([]string, []string, error) {
 	}
 	if a.cfg.IncomingWebhook {
 		bot = append(bot, ScopeIncomingWebhook)
+	}
+	if a.cfg.AssistantDescription != "" {
+		bot = append(bot, ScopeAssistantWrite)
 	}
 	for _, s := range a.cfg.ExtraBotScopes {
 		errs = append(errs, checkScope(s, spec.Bot)...)
@@ -229,7 +235,14 @@ func features(cfg *Config, hasBotScopes bool) *manifest.Features {
 	for _, s := range sortedBy(cfg.Shortcuts, func(s Shortcut) string { return s.CallbackID }) {
 		f.Shortcuts = append(f.Shortcuts, manifest.Shortcut{Name: s.Name, CallbackID: s.CallbackID, Description: s.Description, Type: s.Type})
 	}
-	if f.BotUser == nil && f.AppHome == nil && len(f.SlashCommands)+len(f.Shortcuts) == 0 {
+	if cfg.AssistantDescription != "" {
+		f.AssistantView = &manifest.AssistantView{AssistantDescription: cfg.AssistantDescription}
+		for _, p := range cfg.SuggestedPrompts {
+			f.AssistantView.SuggestedPrompts = append(f.AssistantView.SuggestedPrompts,
+				manifest.AssistantViewSuggestedPrompt{Title: p.Title, Message: p.Message})
+		}
+	}
+	if f.BotUser == nil && f.AppHome == nil && f.AssistantView == nil && len(f.SlashCommands)+len(f.Shortcuts) == 0 {
 		return nil
 	}
 	return f

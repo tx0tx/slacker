@@ -1,6 +1,9 @@
 package events
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // Authorization describes an installation the event is visible to.
 type Authorization struct {
@@ -201,4 +204,53 @@ type ViewResponse struct {
 type OptionsResponse struct {
 	Options      []Option      `json:"options,omitempty"`
 	OptionGroups []OptionGroup `json:"option_groups,omitempty"`
+}
+
+// Decode unmarshals the whole inner event into v, for fields Event does not model.
+func (ev *Event) Decode(v any) error {
+	if err := json.Unmarshal(ev.Raw, v); err != nil {
+		return fmt.Errorf("%w: %s event: %w", ErrMalformed, ev.Type, err)
+	}
+
+	return nil
+}
+
+// AssistantThreadEvent is assistant_thread_started or assistant_thread_context_changed;
+// decode it with Event.Decode.
+type AssistantThreadEvent struct {
+	Type            string          `json:"type"`
+	AssistantThread AssistantThread `json:"assistant_thread"`
+	EventTS         string          `json:"event_ts"`
+}
+
+// AssistantThread is the thread a user opened with the app's assistant.
+type AssistantThread struct {
+	UserID    string `json:"user_id"`
+	ChannelID string `json:"channel_id"`
+	ThreadTS  string `json:"thread_ts"`
+	// Context is the channel the user was viewing when they opened the thread.
+	Context struct {
+		ChannelID    string `json:"channel_id"`
+		TeamID       string `json:"team_id"`
+		EnterpriseID string `json:"enterprise_id"`
+	} `json:"context"`
+}
+
+// FunctionExecuted is a function_executed event: a workflow reached one of the app's
+// custom steps.
+type FunctionExecuted struct {
+	Function struct {
+		ID          string `json:"id"`
+		CallbackID  string `json:"callback_id"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		AppID       string `json:"app_id"`
+	} `json:"function"`
+	Inputs              map[string]json.RawMessage `json:"inputs"`
+	FunctionExecutionID string                     `json:"function_execution_id"`
+	WorkflowExecutionID string                     `json:"workflow_execution_id"`
+	EventTS             string                     `json:"event_ts"`
+	// BotAccessToken is a token valid for this execution only; the router uses it to
+	// complete the step.
+	BotAccessToken string `json:"bot_access_token"`
 }
