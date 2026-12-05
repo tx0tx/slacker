@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tx0tx/slacker/pkg/events"
@@ -64,6 +65,8 @@ func TestEventRouting(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
 
+			drain(t, r)
+
 			if !slices.Equal(calls, tc.wantCalls) {
 				t.Fatalf("calls = %v, want %v", calls, tc.wantCalls)
 			}
@@ -71,13 +74,20 @@ func TestEventRouting(t *testing.T) {
 	}
 }
 
-func TestEventHandlerError(t *testing.T) {
-	r := events.NewRouter()
+func TestEventHandlerErrorGoesToOnError(t *testing.T) {
+	var got error
+
+	r := events.NewRouter(events.WithOnError(func(_ context.Context, err error) { got = err }))
 	r.OnEvent("message", func(context.Context, *events.EventCallback, *events.Event) error { return errBoom })
 
-	_, err := r.HandleEventsAPI(context.Background(), []byte(`{"type":"event_callback","event":{"type":"message"}}`))
-	if !errors.Is(err, errBoom) {
-		t.Fatalf("err = %v", err)
+	if _, err := r.HandleEventsAPI(context.Background(), []byte(`{"type":"event_callback","event":{"type":"message"}}`)); err != nil {
+		t.Fatalf("ack err = %v", err)
+	}
+
+	drain(t, r)
+
+	if !errors.Is(got, errBoom) {
+		t.Fatalf("OnError got %v", got)
 	}
 }
 
@@ -104,6 +114,8 @@ func TestBlockActionsTwoHandlers(t *testing.T) {
 	if _, err := r.HandleInteraction(context.Background(), []byte(payload)); err != nil {
 		t.Fatal(err)
 	}
+
+	drain(t, r)
 
 	if got["approve"] != "yes/U1" || got["pick"] != "a" {
 		t.Fatalf("got %v", got)
@@ -150,9 +162,15 @@ func TestSuggestionAndShortcut(t *testing.T) {
 		return &events.OptionsResponse{Options: []events.Option{{Text: events.TextObject{Type: "plain_text", Text: in.Value}, Value: "1"}}}, nil
 	})
 
-	var shortcuts []string
+	var (
+		mu        sync.Mutex
+		shortcuts []string
+	)
 
 	r.OnShortcut("open", func(_ context.Context, in *events.Interaction) error {
+		mu.Lock()
+		defer mu.Unlock()
+
 		shortcuts = append(shortcuts, in.Type)
 
 		return nil
@@ -174,7 +192,10 @@ func TestSuggestionAndShortcut(t *testing.T) {
 		}
 	}
 
-	if !slices.Equal(shortcuts, []string{"shortcut", "message_action"}) {
+	drain(t, r)
+	slices.Sort(shortcuts)
+
+	if !slices.Equal(shortcuts, []string{"message_action", "shortcut"}) {
 		t.Fatalf("shortcuts = %v", shortcuts)
 	}
 }

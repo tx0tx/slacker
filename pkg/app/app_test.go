@@ -291,3 +291,23 @@ func TestFeatureScopesAreDocumented(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterOptionsAndShutdown(t *testing.T) {
+	got := make(chan error, 1)
+	a := app.New("x",
+		app.RouterOptions(events.WithOnError(func(_ context.Context, err error) { got <- err })),
+		app.OnEvent("app_mention", func(context.Context, *events.EventCallback, *events.Event) error { return errors.New("boom") }),
+	)
+
+	if _, err := a.Router().HandleEventsAPI(t.Context(), []byte(`{"type":"event_callback","event":{"type":"app_mention"}}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-got; err == nil {
+		t.Fatal("OnError not called")
+	}
+}

@@ -368,6 +368,8 @@ func (c *Client) handle(ctx context.Context, w *writer, env *envelope) {
 }
 
 func (c *Client) dispatch(ctx context.Context, env *envelope) ([]byte, error) {
+	ctx = events.ContextWithRetry(ctx, events.Retry{Num: env.RetryAttempt, Reason: env.RetryReason})
+
 	switch env.Type {
 	case "events_api":
 		return c.d.HandleEventsAPI(ctx, env.Payload) //nolint:wrapcheck // passed through unchanged

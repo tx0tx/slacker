@@ -1,11 +1,13 @@
 package events_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
 	"strconv"
+	"testing"
 	"time"
 )
 
@@ -30,3 +32,12 @@ func signedHeader(ts int64, body []byte) http.Header {
 var fixedNow = time.Unix(1_700_000_000, 0)
 
 func fixedClock() time.Time { return fixedNow }
+
+// drain waits for the router's background handlers.
+func drain(t *testing.T, r interface{ Shutdown(context.Context) error }) {
+	t.Helper()
+
+	if err := r.Shutdown(t.Context()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+}

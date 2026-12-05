@@ -397,3 +397,44 @@ func TestIdleConnectionReconnects(t *testing.T) {
 	cancel()
 	waitErr(t, errc)
 }
+
+func TestRetryAttemptReachesEventHandler(t *testing.T) {
+	f := newFakeSlack(t)
+	got := make(chan events.Retry, 1)
+
+	r := events.NewRouter()
+	r.OnEvent("app_mention", func(_ context.Context, cb *events.EventCallback, _ *events.Event) error {
+		got <- cb.Retry
+
+		return nil
+	})
+
+	f.wsScript = func(_ int32, ctx context.Context, c *websocket.Conn) {
+		_ = sendJSON(ctx, c, map[string]any{"type": "hello"})
+		_ = sendJSON(ctx, c, map[string]any{
+			"envelope_id": "e1", "type": "events_api", "retry_attempt": 1, "retry_reason": "timeout",
+			"payload": map[string]any{"type": "event_callback", "event_id": "Ev1", "event": map[string]any{"type": "app_mention"}},
+		})
+		_, _ = readAck(ctx, c)
+		<-f.done
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	errc := runClient(ctx, newClient(f, r))
+
+	select {
+	case rt := <-got:
+		if rt != (events.Retry{Num: 1, Reason: "timeout"}) {
+			t.Fatalf("retry = %+v", rt)
+		}
+	case <-time.After(guard):
+		t.Fatal("handler not called")
+	}
+
+	cancel()
+	_ = waitErr(t, errc)
+
+	if err := r.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

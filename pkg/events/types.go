@@ -25,6 +25,9 @@ type EventCallback struct {
 	Authorizations     []Authorization `json:"authorizations"`
 	IsExtSharedChannel bool            `json:"is_ext_shared_channel"`
 	EventContext       string          `json:"event_context"`
+	// Retry is set by the router from the transport: X-Slack-Retry-Num and
+	// X-Slack-Retry-Reason over HTTP, retry_attempt and retry_reason in Socket Mode.
+	Retry Retry `json:"-"`
 }
 
 // Event holds the fields most inner events share. Raw is the whole inner

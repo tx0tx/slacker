@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 const maxBodyBytes = 1 << 20
@@ -15,7 +16,9 @@ const maxBodyBytes = 1 << 20
 // HTTPHandler serves Slack's HTTP deliveries on one endpoint: a JSON body is an
 // Events API request, a form with "payload" an interaction and a form with
 // "command" a slash command. The signature is checked over the raw body before
-// anything is parsed.
+// anything is parsed, except that Slack's ssl_check probe of a slash command
+// URL is answered 200 without dispatching anything. X-Slack-Retry-Num and
+// X-Slack-Retry-Reason become EventCallback.Retry.
 func (r *Router) HTTPHandler(v *Verifier) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
@@ -38,6 +41,12 @@ func (r *Router) HTTPHandler(v *Verifier) http.Handler {
 			return
 		}
 
+		if isSSLCheck(req, body) {
+			w.WriteHeader(http.StatusOK)
+
+			return
+		}
+
 		if verr := v.Verify(req.Header, body); verr != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 
@@ -50,8 +59,30 @@ func (r *Router) HTTPHandler(v *Verifier) http.Handler {
 	})
 }
 
+// isSSLCheck reports whether the request is Slack's ssl_check probe, which
+// carries no payload to dispatch.
+func isSSLCheck(req *http.Request, body []byte) bool {
+	mt, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if err != nil || mt != "application/x-www-form-urlencoded" {
+		return false
+	}
+
+	form, err := url.ParseQuery(string(body))
+
+	return err == nil && form.Get("ssl_check") == "1" && form.Get("command") == "" && form.Get("payload") == ""
+}
+
+func retryFromHeader(h http.Header) Retry {
+	rt := Retry{Reason: h.Get("X-Slack-Retry-Reason")}
+	if n, err := strconv.Atoi(h.Get("X-Slack-Retry-Num")); err == nil && n > 0 {
+		rt.Num = n
+	}
+
+	return rt
+}
+
 func (r *Router) route(req *http.Request, body []byte) ([]byte, error) {
-	ctx := req.Context()
+	ctx := ContextWithRetry(req.Context(), retryFromHeader(req.Header))
 
 	mt, _, mimeErr := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if mimeErr != nil || mt != "application/x-www-form-urlencoded" {
@@ -93,6 +124,8 @@ func (r *Router) respond(w http.ResponseWriter, req *http.Request, out []byte, e
 	switch {
 	case errors.Is(err, ErrNoHandler):
 		w.WriteHeader(http.StatusOK)
+	case errors.Is(err, ErrShuttingDown):
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
 	case errors.Is(err, ErrMalformed):
 		http.Error(w, "bad request", http.StatusBadRequest)
 	case err != nil:

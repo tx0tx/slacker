@@ -37,6 +37,13 @@ http.Handle("/slack", a.HTTPHandler(os.Getenv("SLACK_SIGNING_SECRET")))
 // or: a.SocketModeClient(os.Getenv("SLACK_APP_TOKEN")).Run(ctx)
 ```
 
+Events, block actions, shortcuts and `view_closed` are acknowledged at once and their
+handlers run in the background (default timeout 5 minutes, at most 64 at a time), so a slow
+handler never makes Slack retry. Redeliveries of an `event_id` already handled are dropped,
+and `cb.Retry` says whether a delivery is a retry. Slash commands, view submissions and
+options requests return a body, so they run before the response. Call `a.Shutdown(ctx)` on
+exit to let running handlers finish; tune with `app.RouterOptions(events.WithHandlerTimeout(…), …)`.
+
 Each feature adds exactly the scopes Slack documents for it, and nothing else; the same
 options always produce byte-identical JSON and YAML. Where Slack lists alternative scopes
 (one per conversation type), `ConversationTypes` picks which you get.

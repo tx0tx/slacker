@@ -14,6 +14,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
@@ -133,6 +134,20 @@ func (a *App) Router() *events.Router { return a.router }
 // with signingSecret.
 func (a *App) HTTPHandler(signingSecret string) http.Handler {
 	return a.router.HTTPHandler(events.NewVerifier(signingSecret))
+}
+
+// Shutdown waits for handlers still running in the background; see events.Router.Shutdown.
+func (a *App) Shutdown(ctx context.Context) error {
+	return a.router.Shutdown(ctx) //nolint:wrapcheck // already prefixed by package events
+}
+
+// RouterOptions configures the app's router: handler timeout, concurrency, dedup, error hook.
+func RouterOptions(opts ...events.RouterOption) Option {
+	return func(a *App) {
+		for _, o := range opts {
+			o(a.router)
+		}
+	}
 }
 
 // SocketModeClient returns a Socket Mode client that dispatches to the app's router.

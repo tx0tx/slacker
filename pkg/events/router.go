@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 )
 
 const (
@@ -61,8 +62,24 @@ func WithLogger(l *slog.Logger) RouterOption {
 
 // Router dispatches payloads to registered handlers. Register every handler
 // before the first dispatch; dispatch is safe for concurrent use.
+//
+// Payloads that need no response body (events, block actions, shortcuts and
+// view_closed) are acknowledged at once and their handlers run in the
+// background, so Slack's three-second deadline never depends on the handler.
+// Slash commands, view submissions and block suggestions answer with a body
+// and run before the response. Call Shutdown to wait for background handlers.
 type Router struct {
-	log *slog.Logger
+	log     *slog.Logger
+	timeout time.Duration
+	sem     chan struct{}
+	dedup   Dedup
+	onError func(context.Context, error)
+
+	bgMu    sync.Mutex
+	closing bool
+	wg      sync.WaitGroup
+	stopCtx context.Context //nolint:containedctx // cancelled by Shutdown to end background handlers
+	stopAll context.CancelFunc
 
 	mu          sync.RWMutex
 	events      map[string]EventHandler
@@ -78,6 +95,9 @@ type Router struct {
 func NewRouter(opts ...RouterOption) *Router {
 	r := &Router{
 		log:         slog.New(slog.DiscardHandler),
+		timeout:     defaultHandlerTimeout,
+		sem:         make(chan struct{}, defaultMaxConcurrency),
+		dedup:       NewMemoryDedup(defaultDedupTTL),
 		events:      map[string]EventHandler{},
 		actions:     map[string]BlockActionHandler{},
 		suggestions: map[string]SuggestionHandler{},
@@ -86,6 +106,8 @@ func NewRouter(opts ...RouterOption) *Router {
 		shortcuts:   map[string]ShortcutHandler{},
 		commands:    map[string]SlashCommandHandler{},
 	}
+	r.stopCtx, r.stopAll = context.WithCancel(context.Background())
+
 	for _, o := range opts {
 		o(r)
 	}
@@ -192,7 +214,9 @@ func (r *Router) HasOptionsLoad() bool {
 }
 
 // HandleEventsAPI dispatches an Events API body. For url_verification it
-// returns the challenge response; otherwise it returns no body.
+// returns the challenge response; otherwise it starts the handlers in the
+// background and returns no body. A delivery whose event_id was already seen
+// is dropped. Retry information comes from ContextWithRetry.
 func (r *Router) HandleEventsAPI(ctx context.Context, body []byte) ([]byte, error) {
 	var cb EventCallback
 	if err := json.Unmarshal(body, &cb); err != nil {
@@ -220,28 +244,56 @@ func (r *Router) dispatchEvent(ctx context.Context, cb *EventCallback) error {
 		return fmt.Errorf("%w: inner event: %w", ErrMalformed, err)
 	}
 
-	var errs []error
-
-	ran := false
+	var hs []EventHandler
 
 	for _, key := range []string{ev.Type, wildcard} {
-		h, ok := lookup(r, r.events, key)
-		if !ok {
-			continue
-		}
-
-		ran = true
-
-		if err := h(ctx, cb, &ev); err != nil {
-			errs = append(errs, fmt.Errorf("event %q: %w", ev.Type, err))
+		if h, ok := lookup(r, r.events, key); ok {
+			hs = append(hs, h)
 		}
 	}
 
-	if !ran {
+	if len(hs) == 0 {
 		return fmt.Errorf("%w: event %q", ErrNoHandler, ev.Type)
 	}
 
-	return errors.Join(errs...)
+	cb.Retry = retryFrom(ctx)
+	what := fmt.Sprintf("event %q", ev.Type)
+
+	// Reserve before recording the event_id, so a delivery refused here
+	// (shutdown, no free slot) is not mistaken for a handled one when Slack retries.
+	if err := r.reserve(ctx, what); err != nil {
+		return err
+	}
+
+	if r.dedup != nil && cb.EventID != "" {
+		seen, err := r.dedup.Seen(ctx, cb.EventID)
+
+		switch {
+		case err != nil:
+			r.log.WarnContext(ctx, "slack event dedup failed; handling anyway",
+				slog.String("event_id", cb.EventID), slog.Any("error", err))
+		case seen:
+			r.log.DebugContext(ctx, "slack event already handled",
+				slog.String("event_id", cb.EventID), slog.Int("retry_num", cb.Retry.Num))
+			r.release()
+
+			return nil
+		}
+	}
+
+	r.launch(ctx, what, func(ctx context.Context) error {
+		var errs []error
+
+		for _, h := range hs {
+			if err := h(ctx, cb, &ev); err != nil {
+				errs = append(errs, err)
+			}
+		}
+
+		return errors.Join(errs...)
+	})
+
+	return nil
 }
 
 // HandleInteraction dispatches an interactive payload (the JSON, not the
@@ -281,14 +333,16 @@ func (r *Router) HandleInteraction(ctx context.Context, payload []byte) ([]byte,
 			return nil, fmt.Errorf("%w: view closed %q", ErrNoHandler, viewCallbackID(&in))
 		}
 
-		return nil, h(ctx, &in)
+		return nil, r.background(ctx, fmt.Sprintf("view closed %q", viewCallbackID(&in)),
+			func(ctx context.Context) error { return h(ctx, &in) })
 	case typeShortcut, typeMessageAct:
 		h, ok := lookup(r, r.shortcuts, in.CallbackID)
 		if !ok {
 			return nil, fmt.Errorf("%w: shortcut %q", ErrNoHandler, in.CallbackID)
 		}
 
-		return nil, h(ctx, &in)
+		return nil, r.background(ctx, fmt.Sprintf("shortcut %q", in.CallbackID),
+			func(ctx context.Context) error { return h(ctx, &in) })
 	default:
 		return nil, fmt.Errorf("%w: interaction type %q", ErrNoHandler, in.Type)
 	}
@@ -303,30 +357,35 @@ func viewCallbackID(in *Interaction) string {
 }
 
 func (r *Router) dispatchActions(ctx context.Context, in *Interaction) error {
-	var errs []error
+	type run struct {
+		h BlockActionHandler
+		i int
+	}
 
-	ran := false
+	var runs []run
 
 	for i := range in.Actions {
-		a := in.Actions[i]
-
-		h, ok := lookup(r, r.actions, a.ActionID)
-		if !ok {
-			continue
-		}
-
-		ran = true
-
-		if err := h(ctx, in, a); err != nil {
-			errs = append(errs, fmt.Errorf("action %q: %w", a.ActionID, err))
+		if h, ok := lookup(r, r.actions, in.Actions[i].ActionID); ok {
+			runs = append(runs, run{h, i})
 		}
 	}
 
-	if !ran {
+	if len(runs) == 0 {
 		return fmt.Errorf("%w: block actions", ErrNoHandler)
 	}
 
-	return errors.Join(errs...)
+	return r.background(ctx, "block actions", func(ctx context.Context) error {
+		var errs []error
+
+		for _, x := range runs {
+			a := in.Actions[x.i]
+			if err := x.h(ctx, in, a); err != nil {
+				errs = append(errs, fmt.Errorf("action %q: %w", a.ActionID, err))
+			}
+		}
+
+		return errors.Join(errs...)
+	})
 }
 
 // HandleSlashCommand dispatches a slash command and returns the JSON response
