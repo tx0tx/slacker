@@ -439,7 +439,7 @@ type HermesDatastoresValue struct {
 }
 
 func (v *HermesDatastoresValue) validate(p string, e *errs) {
-	if len(v.Attributes) == 0 {
+	if v.Attributes == nil {
 		e.add(join(p, "attributes"), "is required")
 	}
 	v.Attributes.validate(join(p, "attributes"), e)
@@ -706,11 +706,11 @@ func (v *HermesFunctionsValue) validate(p string, e *errs) {
 	} else {
 		checkString(e, join(p, "description"), v.Description, -1, -1, nil, nil)
 	}
-	if len(v.InputParameters) == 0 {
+	if v.InputParameters == nil {
 		e.add(join(p, "input_parameters"), "is required")
 	}
 	v.InputParameters.validate(join(p, "input_parameters"), e)
-	if len(v.OutputParameters) == 0 {
+	if v.OutputParameters == nil {
 		e.add(join(p, "output_parameters"), "is required")
 	}
 	v.OutputParameters.validate(join(p, "output_parameters"), e)
@@ -1101,7 +1101,7 @@ func (v *HermesWorkflowsValueStep) validate(p string, e *errs) {
 	} else {
 		checkString(e, join(p, "id"), v.ID, -1, -1, nil, nil)
 	}
-	if len(v.Inputs) == 0 {
+	if v.Inputs == nil {
 		e.add(join(p, "inputs"), "is required")
 	}
 	v.Inputs.validate(join(p, "inputs"), e)
@@ -1120,7 +1120,7 @@ func (v *HermesWorkflowsValueSuggestedTrigger) validate(p string, e *errs) {
 	if v.Description != "" {
 		checkString(e, join(p, "description"), v.Description, -1, -1, nil, nil)
 	}
-	if len(v.Inputs) == 0 {
+	if v.Inputs == nil {
 		e.add(join(p, "inputs"), "is required")
 	}
 	v.Inputs.validate(join(p, "inputs"), e)
