@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tx0tx/slacker/pkg/blockkit"
@@ -99,38 +100,63 @@ func TestRetriesOn429(t *testing.T) {
 		name       string
 		replies    [][3]string
 		maxRetries int
-		wantSleeps []time.Duration
+		wantWait   time.Duration
+		wantCalls  int
 		wantErr    error
 	}{
 		{
 			"retry then ok",
 			[][3]string{{"429", "", "2"}, {"429", "", ""}, {"200", `{"ok":true}`, ""}},
 			3,
-			[]time.Duration{2 * time.Second, time.Second},
+			3 * time.Second, // Retry-After 2, then the 1 second default for a missing header
+			3,
 			nil,
 		},
-		{"retries exhausted", [][3]string{{"429", "", "7"}}, 1, []time.Duration{7 * time.Second}, slack.ErrRateLimited},
+		{"retries exhausted", [][3]string{{"429", "", "7"}}, 1, 7 * time.Second, 2, slack.ErrRateLimited},
+		{"no retries", [][3]string{{"429", "", "7"}}, 0, 0, 1, slack.ErrRateLimited},
+		{"server error not retried", [][3]string{{"500", "", ""}}, 3, 0, 1, nil},
+		// A Retry-After too large for a time.Duration must still read as "too long", not wrap.
+		{"overflowing Retry-After ends retries", [][3]string{{"429", "", "9223372037"}, {"200", `{"ok":true}`, ""}}, 3, 0, 1, slack.ErrRateLimited},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			srv, calls := server(t, tt.replies...)
-			c := slack.New(fakeToken, slack.WithBaseURL(srv.URL), slack.WithMaxRetries(tt.maxRetries))
-			var sleeps []time.Duration
-			slack.RecordSleeps(c, &sleeps)
-			err := c.Call(context.Background(), "auth.test", nil, nil)
-			if !errors.Is(err, tt.wantErr) && (err != nil || tt.wantErr != nil) {
-				t.Fatalf("err = %v, want %v", err, tt.wantErr)
-			}
-			if !slices.Equal(sleeps, tt.wantSleeps) {
-				t.Fatalf("sleeps = %v, want %v", sleeps, tt.wantSleeps)
-			}
-			if len(*calls) != len(tt.wantSleeps)+1 {
-				t.Fatalf("calls = %d", len(*calls))
+			synctest.Test(t, func(t *testing.T) {
+				c := slack.New(fakeToken, slack.WithBaseURL(srv.URL), slack.WithHTTPClient(inProcess(srv)),
+					slack.WithMaxRetries(tt.maxRetries))
+				start := time.Now()
+				err := c.Call(context.Background(), "auth.test", nil, nil)
+				if err == nil && tt.wantCalls == 1 && tt.wantErr == nil {
+					t.Fatal("want an error")
+				}
+				if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				if waited := time.Since(start); waited != tt.wantWait {
+					t.Fatalf("waited %v, want %v", waited, tt.wantWait)
+				}
+			})
+			if len(*calls) != tt.wantCalls {
+				t.Fatalf("calls = %d, want %d", len(*calls), tt.wantCalls)
 			}
 		})
 	}
 }
+
+// inProcess returns a client that serves requests with srv's handler without a network
+// round trip, so it can run inside a synctest bubble.
+func inProcess(srv *httptest.Server) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(rec, r)
+		return rec.Result(), nil
+	})}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestStrictMethodChecks(t *testing.T) {
 	t.Parallel()
