@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/tx0tx/slacker/pkg/blockkit"
+
+	"github.com/tx0tx/retry/pkg/retry"
 )
 
 // ErrWebhookURL is returned for a webhook URL that is not an absolute https URL.
@@ -32,8 +35,8 @@ type WebhookMessage struct {
 type Webhook struct {
 	url        string
 	hc         *http.Client
+	policy     *retry.Policy
 	maxRetries int
-	sleep      func(ctx context.Context, d time.Duration) error
 }
 
 // WebhookOption configures a Webhook.
@@ -42,9 +45,16 @@ type WebhookOption func(*Webhook)
 // WithWebhookHTTPClient sets the HTTP client. The default has a 30 second timeout.
 func WithWebhookHTTPClient(hc *http.Client) WebhookOption { return func(w *Webhook) { w.hc = hc } }
 
-// WithWebhookMaxRetries sets how many times an HTTP 429 is retried; default 3.
+// WithWebhookMaxRetries sets how many times an HTTP 429 is retried; default 3. It has no
+// effect with WithWebhookRetryPolicy.
 func WithWebhookMaxRetries(n int) WebhookOption {
-	return func(w *Webhook) { w.maxRetries = max(n, 0) }
+	return func(w *Webhook) { w.maxRetries = n }
+}
+
+// WithWebhookRetryPolicy replaces the default policy (retry HTTP 429 after Retry-After). The
+// policy sees a *RateLimitedError, a *WebhookError or a transport error.
+func WithWebhookRetryPolicy(p *retry.Policy) WebhookOption {
+	return func(w *Webhook) { w.policy = p }
 }
 
 // NewWebhook returns a sender for rawURL, which must be an absolute https URL. The URL is a
@@ -54,9 +64,12 @@ func NewWebhook(rawURL string, opts ...WebhookOption) (*Webhook, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, ErrWebhookURL
 	}
-	w := &Webhook{url: rawURL, hc: &http.Client{Timeout: 30 * time.Second}, maxRetries: 3, sleep: sleepCtx}
+	w := &Webhook{url: rawURL, hc: &http.Client{Timeout: 30 * time.Second}, maxRetries: defaultMaxRetries}
 	for _, o := range opts {
 		o(w)
+	}
+	if w.policy == nil {
+		w.policy = newRetryPolicy(w.maxRetries, slog.New(slog.DiscardHandler))
 	}
 	return w, nil
 }
@@ -83,23 +96,20 @@ func (w *Webhook) Send(ctx context.Context, msg *WebhookMessage) error {
 	if encErr != nil {
 		return fmt.Errorf("slack: webhook: encode: %w", encErr)
 	}
-	for attempt := 0; ; attempt++ {
+	_, err := do(ctx, w.policy, func(ctx context.Context) (struct{}, error) {
 		status, wait, text, err := w.post(ctx, body)
 		switch {
 		case err != nil:
-			return err
-		case status == http.StatusTooManyRequests && attempt < w.maxRetries:
-			if err = w.sleep(ctx, wait); err != nil {
-				return fmt.Errorf("slack: webhook: %w", err)
-			}
+			return struct{}{}, err
 		case status == http.StatusTooManyRequests:
-			return &RateLimitedError{Method: "webhook", RetryAfter: wait}
+			return struct{}{}, rateLimited("webhook", wait)
 		case status != http.StatusOK:
-			return &WebhookError{StatusCode: status, Code: text}
+			return struct{}{}, &WebhookError{StatusCode: status, Code: text}
 		default:
-			return nil
+			return struct{}{}, nil
 		}
-	}
+	})
+	return err
 }
 
 // post sends one request and returns its status, Retry-After and trimmed body.

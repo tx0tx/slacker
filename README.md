@@ -71,7 +71,8 @@ var out struct{ slack.Response; Channels []json.RawMessage `json:"channels"` }
 err = c.Call(ctx, "conversations.list", map[string]string{"limit": "100"}, &out)
 ```
 
-HTTP 429 is retried after `Retry-After`; failures are `*slack.APIError`,
+HTTP 429 is retried after `Retry-After` using [`tx0tx/retry`](https://github.com/tx0tx/retry)
+(`slack.WithRetryPolicy` takes your own `*retry.Policy`); failures are `*slack.APIError`,
 `*slack.RateLimitedError` or `*slack.HTTPError`. `slack.NewWebhook(url).Send(ctx, msg)`
 posts to an incoming webhook.
 

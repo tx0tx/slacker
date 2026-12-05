@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tx0tx/slacker/pkg/slack"
@@ -52,13 +53,16 @@ func TestWebhookSend(t *testing.T) {
 				_, _ = io.WriteString(w, tt.body)
 			}))
 			defer srv.Close()
-			w, err := slack.NewWebhook(srv.URL+"/services/T/B/secret", slack.WithWebhookHTTPClient(srv.Client()))
+			w, err := slack.NewWebhook(srv.URL+"/services/T/B/secret", slack.WithWebhookHTTPClient(inProcess(srv)))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var sleeps []time.Duration
-			slack.RecordWebhookSleeps(w, &sleeps)
-			err = w.Send(context.Background(), &slack.WebhookMessage{Text: "hello"})
+			var waited time.Duration
+			synctest.Test(t, func(*testing.T) {
+				start := time.Now()
+				err = w.Send(context.Background(), &slack.WebhookMessage{Text: "hello"})
+				waited = time.Since(start)
+			})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v", err)
 			}
@@ -66,8 +70,8 @@ func TestWebhookSend(t *testing.T) {
 			if tt.wantCode != "" && (!errors.As(err, &we) || we.Code != tt.wantCode) {
 				t.Fatalf("err = %v, want code %s", err, tt.wantCode)
 			}
-			if len(sleeps) != tt.wantSleeps || seen != `{"text":"hello"}` {
-				t.Fatalf("sleeps %v body %s", sleeps, seen)
+			if waited != time.Duration(tt.wantSleeps)*3*time.Second || seen != `{"text":"hello"}` {
+				t.Fatalf("waited %v body %s", waited, seen)
 			}
 		})
 	}

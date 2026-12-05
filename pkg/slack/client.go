@@ -1,7 +1,8 @@
 // Package slack is a Slack Web API client. Every method in the generated registry (package
 // spec) can be called by name; requests are form-encoded, which every method accepts, with
 // nested values sent as JSON strings as Slack documents. HTTP 429 responses are retried after
-// Retry-After, and failures come back as typed errors.
+// Retry-After (github.com/tx0tx/retry), and failures come back as
+// typed errors.
 package slack
 
 import (
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tx0tx/retry/pkg/retry"
+
 	"github.com/tx0tx/slacker/pkg/spec"
 )
 
@@ -31,11 +34,11 @@ type Client struct {
 	token      string
 	baseURL    string
 	hc         *http.Client
+	policy     *retry.Policy
 	maxRetries int
 	strict     bool
 	log        *slog.Logger
 	userAgent  string
-	sleep      func(ctx context.Context, d time.Duration) error
 }
 
 // Option configures a Client.
@@ -50,7 +53,13 @@ func WithBaseURL(u string) Option {
 func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.hc = hc } }
 
 // WithMaxRetries sets how many times a rate-limited (HTTP 429) call is retried; default 3.
-func WithMaxRetries(n int) Option { return func(c *Client) { c.maxRetries = max(n, 0) } }
+// It has no effect with WithRetryPolicy.
+func WithMaxRetries(n int) Option { return func(c *Client) { c.maxRetries = n } }
+
+// WithRetryPolicy replaces the default policy (retry HTTP 429 after Retry-After). The policy
+// sees one attempt's error: a *RateLimitedError (with Retry-After as the delay hint), an
+// *HTTPError, or a transport error. Slack's ok=false answers (*APIError) are never retried.
+func WithRetryPolicy(p *retry.Policy) Option { return func(c *Client) { c.policy = p } }
 
 // WithStrictMethods (on by default) refuses methods missing from the generated registry and
 // calls that leave out a documented required argument, before any request is made.
@@ -68,14 +77,16 @@ func New(token string, opts ...Option) *Client {
 		token:      token,
 		baseURL:    defaultBaseURL,
 		hc:         &http.Client{Timeout: 30 * time.Second},
-		maxRetries: 3,
+		maxRetries: defaultMaxRetries,
 		strict:     true,
 		log:        slog.New(slog.DiscardHandler),
 		userAgent:  "slacker",
-		sleep:      sleepCtx,
 	}
 	for _, o := range opts {
 		o(c)
+	}
+	if c.policy == nil {
+		c.policy = newRetryPolicy(c.maxRetries, c.log)
 	}
 	return c
 }
@@ -148,60 +159,45 @@ func checkMethod(method string, form url.Values) error {
 }
 
 func (c *Client) do(ctx context.Context, method string, form url.Values) ([]byte, error) {
-	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+method, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, fmt.Errorf("slack: %s: %w", method, err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("User-Agent", c.userAgent)
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
-		}
-		resp, err := c.hc.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("slack: %s: %w", method, err)
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody))
-		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusTooManyRequests {
-			wait := retryAfter(resp.Header)
-			if attempt >= c.maxRetries {
-				return nil, &RateLimitedError{Method: method, RetryAfter: wait}
-			}
-			c.log.InfoContext(ctx, "slack rate limited; retrying", "method", method, "retry_after", wait, "attempt", attempt+1)
-			if err = c.sleep(ctx, wait); err != nil {
-				return nil, fmt.Errorf("slack: %s: %w", method, err)
-			}
-			continue
-		}
-		if readErr != nil {
-			return nil, fmt.Errorf("slack: %s: read response: %w", method, readErr)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, &HTTPError{Method: method, StatusCode: resp.StatusCode, Body: truncate(string(body), 512)}
-		}
-		return body, nil
+	return do(ctx, c.policy, func(ctx context.Context) ([]byte, error) { return c.attempt(ctx, method, form) })
+}
+
+// attempt makes one request.
+func (c *Client) attempt(ctx context.Context, method string, form url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+method, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("slack: %s: %w", method, err)
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", c.userAgent)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("slack: %s: %w", method, err)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, rateLimited(method, retryAfter(resp.Header))
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("slack: %s: read response: %w", method, readErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &HTTPError{Method: method, StatusCode: resp.StatusCode, Body: truncate(string(body), 512)}
+	}
+	return body, nil
 }
 
 // retryAfter reads Retry-After in seconds; missing or malformed means one second.
 func retryAfter(h http.Header) time.Duration {
 	if s, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && s >= 0 {
-		return time.Duration(s) * time.Second
+		// Capped so a huge value cannot overflow; anything this long ends the retries anyway.
+		return time.Duration(min(s, 3600)) * time.Second
 	}
 	return time.Second
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("wait for retry: %w", ctx.Err())
-	case <-t.C:
-		return nil
-	}
 }
 
 func truncate(s string, n int) string {
