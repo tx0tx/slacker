@@ -316,7 +316,11 @@ func TestAssistantAndFunctionInManifest(t *testing.T) {
 	a := app.New("Helper",
 		app.SocketMode(),
 		app.Assistant("Answers deploy questions", app.SuggestedPrompt{Title: "Status", Message: "What is deployed?"}),
-		app.OnFunction("triage", func(context.Context, *events.FunctionExecuted) (map[string]any, error) { return nil, nil }),
+		app.OnFunction(app.Function{
+			CallbackID: "triage", Title: "Triage", Description: "Rates an incident",
+			Inputs:  []app.Parameter{{Name: "summary", Type: "string", Title: "Summary", Required: true}},
+			Outputs: []app.Parameter{{Name: "priority", Type: "string", Title: "Priority"}},
+		}, func(context.Context, *events.FunctionExecuted) (map[string]any, error) { return nil, nil }),
 	)
 
 	m, err := a.Manifest()
@@ -335,5 +339,46 @@ func TestAssistantAndFunctionInManifest(t *testing.T) {
 
 	if !slices.Contains(m.Settings.EventSubscriptions.BotEvents, "function_executed") {
 		t.Fatalf("bot events %v", m.Settings.EventSubscriptions.BotEvents)
+	}
+}
+
+func TestFunctionsAreDeclaredInManifest(t *testing.T) {
+	a := app.New("Helper", app.SocketMode(),
+		app.OnFunction(app.Function{
+			CallbackID: "triage", Title: "Triage", Description: "Rates an incident",
+			Inputs: []app.Parameter{{Name: "summary", Type: "string", Title: "Summary", Required: true}},
+		}, func(context.Context, *events.FunctionExecuted) (map[string]any, error) { return nil, nil }),
+	)
+
+	m, err := a.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := m.Functions["triage"]
+	if f == nil || f.Title != "Triage" || f.OutputParameters == nil || len(f.OutputParameters) != 0 {
+		t.Fatalf("function %+v", f)
+	}
+
+	in := f.InputParameters["summary"]
+	if in == nil || in.Type != "string" || in.IsRequired == nil || !*in.IsRequired {
+		t.Fatalf("input %+v", in)
+	}
+
+	if s := m.Settings; s.FunctionRuntime != "remote" || s.OrgDeployEnabled == nil || !*s.OrgDeployEnabled {
+		t.Fatalf("settings runtime %q org deploy %v", s.FunctionRuntime, s.OrgDeployEnabled)
+	}
+
+	if !slices.Contains(m.Settings.EventSubscriptions.BotEvents, "function_executed") {
+		t.Fatalf("bot events %v", m.Settings.EventSubscriptions.BotEvents)
+	}
+}
+
+func TestDuplicateFunctionIsAnError(t *testing.T) {
+	fn := app.Function{CallbackID: "triage", Title: "T", Description: "D"}
+	a := app.FromConfig(app.Config{Name: "x", SocketMode: true, Functions: []app.Function{fn, fn}})
+
+	if _, err := a.Manifest(); !errors.Is(err, app.ErrDuplicateFunction) {
+		t.Fatalf("err = %v", err)
 	}
 }

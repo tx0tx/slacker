@@ -397,7 +397,7 @@ func (g *schemaGen) renderStructValidate(b *strings.Builder, t *namedType, field
 			g.renderSliceCheck(b, &f, acc, path)
 		case g.byName[f.goType] != nil:
 			if f.required {
-				fmt.Fprintf(b, "if len(%s) == 0 { e.add(%s, \"is required\") }\n", acc, path)
+				fmt.Fprintf(b, "if %s == nil { e.add(%s, \"is required\") }\n", acc, path)
 			}
 			fmt.Fprintf(b, "%s.validate(%s, e)\n", acc, path)
 		case f.required && f.goType == goRaw:

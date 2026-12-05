@@ -3,6 +3,7 @@ package manifest_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -150,5 +151,18 @@ func TestEncodingIsStable(t *testing.T) {
 	y2, _ := m2.YAML()
 	if !bytes.Equal(j1, j2) || !bytes.Equal(y1, y2) {
 		t.Fatal("re-encoding a parsed manifest changed its bytes")
+	}
+}
+
+// A step with no inputs or outputs declares them as {}; only a missing key is invalid.
+func TestFunctionParametersMayBeEmpty(t *testing.T) {
+	t.Parallel()
+	const base = `{"_metadata":{"major_version":1},"display_information":{"name":"x"},` +
+		`"functions":{"ping":{"title":"Ping","description":"d"%s}}}`
+	if _, err := manifest.Parse([]byte(fmt.Sprintf(base, `,"input_parameters":{},"output_parameters":{}`))); err != nil {
+		t.Fatalf("empty parameters: %v", err)
+	}
+	if _, err := manifest.Parse([]byte(fmt.Sprintf(base, `,"input_parameters":{}`))); !errors.Is(err, manifest.ErrInvalid) {
+		t.Fatalf("missing output_parameters: err = %v", err)
 	}
 }

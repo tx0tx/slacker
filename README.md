@@ -92,7 +92,11 @@ posts to an incoming webhook.
 a := app.New("Helper", app.SocketMode(),
 	app.Assistant("Answers deploy questions", app.SuggestedPrompt{Title: "Status", Message: "What is deployed?"}),
 	app.OnEvent("assistant_thread_started", onThread), // ev.Decode(&events.AssistantThreadEvent{})
-	app.OnFunction("triage", func(ctx context.Context, fe *events.FunctionExecuted) (map[string]any, error) {
+	app.OnFunction(app.Function{ // declared in the manifest's functions, runtime "remote"
+		CallbackID: "triage", Title: "Triage", Description: "Rates an incident",
+		Inputs:  []app.Parameter{{Name: "summary", Type: "string", Title: "Summary", Required: true}},
+		Outputs: []app.Parameter{{Name: "priority", Type: "string", Title: "Priority"}},
+	}, func(ctx context.Context, fe *events.FunctionExecuted) (map[string]any, error) {
 		return map[string]any{"priority": "high"}, nil // the router calls functions.completeSuccess
 	}),
 )

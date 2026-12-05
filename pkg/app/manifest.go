@@ -12,11 +12,12 @@ import (
 
 // Errors Manifest returns for a configuration it cannot turn into a manifest.
 var (
-	ErrUnknownEvent  = errors.New("unknown event")
-	ErrUnknownMethod = errors.New("unknown Web API method")
-	ErrUnknownScope  = errors.New("unknown scope")
-	ErrTokenType     = errors.New("not available to this token type")
-	ErrTransport     = errors.New("transport")
+	ErrUnknownEvent      = errors.New("unknown event")
+	ErrUnknownMethod     = errors.New("unknown Web API method")
+	ErrUnknownScope      = errors.New("unknown scope")
+	ErrTokenType         = errors.New("not available to this token type")
+	ErrTransport         = errors.New("transport")
+	ErrDuplicateFunction = errors.New("duplicate function callback_id")
 )
 
 // Scopes Slack documents for features that are not Web API methods or events.
@@ -183,7 +184,8 @@ func (a *App) Manifest() (*manifest.Manifest, error) {
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
-	if err := checkTransport(&cfg); err != nil {
+	err := checkTransport(&cfg)
+	if err != nil {
 		return nil, err
 	}
 	m := &manifest.Manifest{
@@ -196,7 +198,10 @@ func (a *App) Manifest() (*manifest.Manifest, error) {
 		OAuthConfig: oauthConfig(&cfg, bot, user),
 		Settings:    settings(&cfg),
 	}
-	if err := m.Validate(); err != nil {
+	if m.Functions, err = functions(cfg.Functions); err != nil {
+		return nil, err
+	}
+	if err = m.Validate(); err != nil {
 		return nil, fmt.Errorf("app manifest: %w", err)
 	}
 	return m, nil
@@ -265,6 +270,10 @@ func settings(cfg *Config) *manifest.Settings {
 		OrgDeployEnabled:     new(cfg.OrgDeploy),
 		TokenRotationEnabled: new(cfg.TokenRotation),
 	}
+	if len(cfg.Functions) > 0 {
+		s.FunctionRuntime = "remote"
+		s.OrgDeployEnabled = new(true)
+	}
 	if len(cfg.BotEvents)+len(cfg.UserEvents) > 0 {
 		s.EventSubscriptions = &manifest.EventSubscriptions{
 			RequestURL: cfg.RequestURL,
@@ -287,5 +296,35 @@ func settings(cfg *Config) *manifest.Settings {
 func sortedBy[T any](in []T, key func(T) string) []T {
 	out := slices.Clone(in)
 	slices.SortStableFunc(out, func(a, b T) int { return strings.Compare(key(a), key(b)) })
+	return out
+}
+
+func functions(fns []Function) (manifest.HermesFunctions, error) {
+	if len(fns) == 0 {
+		return nil, nil
+	}
+	out := make(manifest.HermesFunctions, len(fns))
+	for _, f := range fns {
+		if _, dup := out[f.CallbackID]; dup {
+			return nil, fmt.Errorf("%w: %s", ErrDuplicateFunction, f.CallbackID)
+		}
+		out[f.CallbackID] = &manifest.HermesFunctionsValue{
+			Title: f.Title, Description: f.Description,
+			InputParameters: parameters(f.Inputs), OutputParameters: parameters(f.Outputs),
+		}
+	}
+	return out, nil
+}
+
+// parameters is never nil: Slack requires input_parameters and output_parameters, {} if empty.
+func parameters(ps []Parameter) manifest.HermesTypes {
+	out := make(manifest.HermesTypes, len(ps))
+	for _, p := range ps {
+		t := &manifest.HermesTypesType{Type: p.Type, Title: p.Title, Description: p.Description}
+		if p.Required {
+			t.IsRequired = new(true)
+		}
+		out[p.Name] = t
+	}
 	return out
 }

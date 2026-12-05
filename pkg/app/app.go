@@ -94,6 +94,9 @@ type Config struct {
 	AssistantDescription string            `json:"assistant_description,omitempty"`
 	SuggestedPrompts     []SuggestedPrompt `json:"suggested_prompts,omitempty"`
 
+	// Functions are the custom workflow steps the app provides.
+	Functions []Function `json:"functions,omitempty"`
+
 	// ExtraBotScopes and ExtraUserScopes add scopes no declared feature implies.
 	ExtraBotScopes  []string `json:"extra_bot_scopes,omitempty"`
 	ExtraUserScopes []string `json:"extra_user_scopes,omitempty"`
@@ -292,15 +295,34 @@ func Assistant(description string, prompts ...SuggestedPrompt) Option {
 	}
 }
 
-// OnFunction runs h for the custom workflow step callbackID and subscribes to
-// function_executed; the router completes the step with h's outputs or error. Declare the
-// step's inputs and outputs in the app settings.
-func OnFunction(callbackID string, h events.FunctionHandler) Option {
+// Function declares a custom workflow step in the manifest.
+type Function struct {
+	CallbackID  string      `json:"callback_id"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	Inputs      []Parameter `json:"inputs,omitempty"`
+	Outputs     []Parameter `json:"outputs,omitempty"`
+}
+
+// Parameter is one input or output of a Function.
+type Parameter struct {
+	Name string `json:"name"`
+	// Type is a Slack type: "string", "integer", "boolean", "slack#/types/user_id",
+	// "slack#/types/channel_id", and so on.
+	Type        string `json:"type"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// OnFunction declares the custom workflow step fn and runs h when it executes; the router
+// completes the step with h's outputs or error. Declaring a step subscribes to
+// function_executed and sets function_runtime "remote" and org_deploy_enabled, which Slack
+// requires for steps.
+func OnFunction(fn Function, h events.FunctionHandler) Option { //nolint:gocritic // hugeParam: called once at startup
 	return func(a *App) {
-		a.router.OnFunction(callbackID, h)
-		if !slices.Contains(a.cfg.BotEvents, "function_executed") {
-			a.cfg.BotEvents = append(a.cfg.BotEvents, "function_executed")
-		}
+		a.cfg.Functions = append(a.cfg.Functions, fn)
+		a.router.OnFunction(fn.CallbackID, h)
 	}
 }
 
@@ -334,6 +356,9 @@ var messageSubscriptions = map[ConversationType]string{
 
 func (a *App) botEvents() []string {
 	out := slices.Clone(a.cfg.BotEvents)
+	if len(a.cfg.Functions) > 0 {
+		out = append(out, "function_executed")
+	}
 	if a.messageHandler {
 		for _, t := range a.conversationTypes() {
 			out = append(out, messageSubscriptions[t])
