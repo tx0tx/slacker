@@ -32,6 +32,7 @@ const (
 // Client calls Slack Web API methods with one token.
 type Client struct {
 	token      string
+	tokens     TokenSource
 	baseURL    string
 	hc         *http.Client
 	policy     *retry.Policy
@@ -68,6 +69,15 @@ func WithStrictMethods(strict bool) Option { return func(c *Client) { c.strict =
 
 // WithLogger sets the logger used for retries.
 func WithLogger(l *slog.Logger) Option { return func(c *Client) { c.log = l } }
+
+// TokenSource supplies the token for each request, for tokens that change, such as rotating
+// tokens (see package oauth). It must be safe for concurrent use.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+}
+
+// WithTokenSource takes each request's token from ts instead of the token given to New.
+func WithTokenSource(ts TokenSource) Option { return func(c *Client) { c.tokens = ts } }
 
 // WithUserAgent sets the User-Agent header.
 func WithUserAgent(ua string) Option { return func(c *Client) { c.userAgent = ua } }
@@ -175,8 +185,14 @@ func (c *Client) attempt(ctx context.Context, method string, form url.Values) ([
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", c.userAgent)
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	token := c.token
+	if c.tokens != nil {
+		if token, err = c.tokens.Token(ctx); err != nil {
+			return nil, fmt.Errorf("slack: %s: token: %w", method, retry.Permanent(err))
+		}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
