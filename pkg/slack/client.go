@@ -36,6 +36,7 @@ type Client struct {
 	hc         *http.Client
 	policy     *retry.Policy
 	maxRetries int
+	pace       *pacer
 	strict     bool
 	log        *slog.Logger
 	userAgent  string
@@ -78,6 +79,7 @@ func New(token string, opts ...Option) *Client {
 		baseURL:    defaultBaseURL,
 		hc:         &http.Client{Timeout: 30 * time.Second},
 		maxRetries: defaultMaxRetries,
+		pace:       newPacer(),
 		strict:     true,
 		log:        slog.New(slog.DiscardHandler),
 		userAgent:  "slacker",
@@ -162,8 +164,11 @@ func (c *Client) do(ctx context.Context, method string, form url.Values) ([]byte
 	return do(ctx, c.policy, func(ctx context.Context) ([]byte, error) { return c.attempt(ctx, method, form) })
 }
 
-// attempt makes one request.
+// attempt waits for the method's rate-limit tier, then makes one request.
 func (c *Client) attempt(ctx context.Context, method string, form url.Values) ([]byte, error) {
+	if err := c.pace.wait(ctx, method); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+method, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("slack: %s: %w", method, err)

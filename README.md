@@ -73,7 +73,9 @@ err = c.Call(ctx, "conversations.list", map[string]string{"limit": "100"}, &out)
 
 HTTP 429 is retried after `Retry-After` using [`tx0tx/retry`](https://github.com/tx0tx/retry)
 (`slack.WithRetryPolicy` takes your own `*retry.Policy`); failures are `*slack.APIError`,
-`*slack.RateLimitedError` or `*slack.HTTPError`. `slack.NewWebhook(url).Send(ctx, msg)`
+`*slack.RateLimitedError` or `*slack.HTTPError`. Calls are paced by each method's documented rate-limit tier: a method may spend a minute's
+quota at once, then waits for it to refill (`slack.WithoutPacing()` turns this off).
+`slack.NewWebhook(url).Send(ctx, msg)`
 posts to an incoming webhook.
 
 ## Block Kit
