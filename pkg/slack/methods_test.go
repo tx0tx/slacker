@@ -50,6 +50,24 @@ func TestTypedMethodsSendDocumentedFields(t *testing.T) {
 		{"add reaction", func(ctx context.Context, c *slack.Client) error {
 			return c.AddReaction(ctx, "C1", "1.2", "rocket")
 		}, "reactions.add", map[string]string{"channel": "C1", "timestamp": "1.2", "name": "rocket"}},
+		{"assistant status", func(ctx context.Context, c *slack.Client) error {
+			return c.SetAssistantStatus(ctx, "D1", "1.2", "is thinking…")
+		}, "assistant.threads.setStatus", map[string]string{"channel_id": "D1", "thread_ts": "1.2", "status": "is thinking…"}},
+		{"assistant title", func(ctx context.Context, c *slack.Client) error {
+			return c.SetAssistantTitle(ctx, "D1", "1.2", "Deploys")
+		}, "assistant.threads.setTitle", map[string]string{"channel_id": "D1", "thread_ts": "1.2", "title": "Deploys"}},
+		{"suggested prompts", func(ctx context.Context, c *slack.Client) error {
+			return c.SetSuggestedPrompts(ctx, "D1", "1.2", "Try", slack.SuggestedPrompt{Title: "Status", Message: "What is deployed?"})
+		}, "assistant.threads.setSuggestedPrompts", map[string]string{
+			"channel_id": "D1", "thread_ts": "1.2", "title": "Try",
+			"prompts": `[{"title":"Status","message":"What is deployed?"}]`,
+		}},
+		{"complete function with no outputs", func(ctx context.Context, c *slack.Client) error {
+			return c.CompleteFunction(ctx, "Fx1", nil)
+		}, "functions.completeSuccess", map[string]string{"function_execution_id": "Fx1", "outputs": "{}"}},
+		{"fail function", func(ctx context.Context, c *slack.Client) error {
+			return c.FailFunction(ctx, "Fx1", "no ticket")
+		}, "functions.completeError", map[string]string{"function_execution_id": "Fx1", "error": "no ticket"}},
 		{"remove reaction", func(ctx context.Context, c *slack.Client) error {
 			return c.RemoveReaction(ctx, "C1", "1.2", "rocket")
 		}, "reactions.remove", map[string]string{"channel": "C1", "timestamp": "1.2", "name": "rocket"}},

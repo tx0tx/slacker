@@ -86,6 +86,19 @@ quota at once, then waits for it to refill (`slack.WithoutPacing()` turns this o
 `slack.NewWebhook(url).Send(ctx, msg)`
 posts to an incoming webhook.
 
+## AI assistant and custom workflow steps
+
+```go
+a := app.New("Helper", app.SocketMode(),
+	app.Assistant("Answers deploy questions", app.SuggestedPrompt{Title: "Status", Message: "What is deployed?"}),
+	app.OnEvent("assistant_thread_started", onThread), // ev.Decode(&events.AssistantThreadEvent{})
+	app.OnFunction("triage", func(ctx context.Context, fe *events.FunctionExecuted) (map[string]any, error) {
+		return map[string]any{"priority": "high"}, nil // the router calls functions.completeSuccess
+	}),
+)
+c.SetAssistantStatus(ctx, channel, threadTS, "is thinking…")
+```
+
 ## Install into a workspace (OAuth)
 
 ```go

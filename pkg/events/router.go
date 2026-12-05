@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/tx0tx/slacker/pkg/slack"
 )
 
 const (
@@ -21,6 +24,7 @@ const (
 	typeViewClosed   = "view_closed"
 	typeShortcut     = "shortcut"
 	typeMessageAct   = "message_action"
+	typeFunctionExec = "function_executed"
 )
 
 var (
@@ -48,6 +52,19 @@ type ViewClosedHandler func(ctx context.Context, in *Interaction) error
 
 // ShortcutHandler handles a global shortcut or a message shortcut.
 type ShortcutHandler func(ctx context.Context, in *Interaction) error
+
+// FunctionHandler runs one of the app's custom workflow steps and returns its outputs. The
+// router then completes the step: functions.completeSuccess with the outputs, or
+// functions.completeError with the error's message, which the workflow's builder sees: return
+// a message meant for them, not internal details. A panic completes the step with
+// "internal error".
+type FunctionHandler func(ctx context.Context, fe *FunctionExecuted) (map[string]any, error)
+
+// WithFunctionClient sets how the router builds the client that completes a custom step
+// from the step's bot_access_token; default slack.New(token).
+func WithFunctionClient(fn func(token string) *slack.Client) RouterOption {
+	return func(r *Router) { r.functionClient = fn }
+}
 
 // SlashCommandHandler handles a slash command; a nil response sends an empty acknowledgement.
 type SlashCommandHandler func(ctx context.Context, cmd *SlashCommand) (*Response, error)
@@ -89,6 +106,9 @@ type Router struct {
 	closures    map[string]ViewClosedHandler
 	shortcuts   map[string]ShortcutHandler
 	commands    map[string]SlashCommandHandler
+	functions   map[string]FunctionHandler
+
+	functionClient func(token string) *slack.Client
 }
 
 // NewRouter returns an empty Router.
@@ -105,6 +125,9 @@ func NewRouter(opts ...RouterOption) *Router {
 		closures:    map[string]ViewClosedHandler{},
 		shortcuts:   map[string]ShortcutHandler{},
 		commands:    map[string]SlashCommandHandler{},
+		functions:   map[string]FunctionHandler{},
+
+		functionClient: func(token string) *slack.Client { return slack.New(token) },
 	}
 	r.stopCtx, r.stopAll = context.WithCancel(context.Background())
 
@@ -167,6 +190,12 @@ func (r *Router) OnShortcut(callbackID string, h ShortcutHandler) {
 	register(r, r.shortcuts, "shortcut", callbackID, h)
 }
 
+// OnFunction registers the handler for the custom workflow step callbackID; it receives
+// function_executed events for that step.
+func (r *Router) OnFunction(callbackID string, h FunctionHandler) {
+	register(r, r.functions, "function", callbackID, h)
+}
+
 // OnSlashCommand registers a handler for a command, including its leading "/".
 func (r *Router) OnSlashCommand(command string, h SlashCommandHandler) {
 	register(r, r.commands, "slash command", command, h)
@@ -188,8 +217,17 @@ func keys[H any](r *Router, m map[string]H, skip string) []string {
 	return out
 }
 
-// EventTypes lists the registered event types, sorted, without "*".
-func (r *Router) EventTypes() []string { return keys(r, r.events, wildcard) }
+// EventTypes lists the registered event types, sorted, without "*". It includes
+// function_executed when a function handler is registered.
+func (r *Router) EventTypes() []string {
+	out := keys(r, r.events, wildcard)
+	if len(keys(r, r.functions, "")) > 0 && !slices.Contains(out, typeFunctionExec) {
+		out = append(out, typeFunctionExec)
+		slices.Sort(out)
+	}
+
+	return out
+}
 
 // SlashCommands lists the registered commands, sorted.
 func (r *Router) SlashCommands() []string { return keys(r, r.commands, "") }
@@ -246,6 +284,17 @@ func (r *Router) dispatchEvent(ctx context.Context, cb *EventCallback) error {
 
 	var hs []EventHandler
 
+	if ev.Type == typeFunctionExec {
+		h, err := r.functionHandler(&ev)
+		if err != nil {
+			return err
+		}
+
+		if h != nil {
+			hs = append(hs, h)
+		}
+	}
+
 	for _, key := range []string{ev.Type, wildcard} {
 		if h, ok := lookup(r, r.events, key); ok {
 			hs = append(hs, h)
@@ -294,6 +343,61 @@ func (r *Router) dispatchEvent(ctx context.Context, cb *EventCallback) error {
 	})
 
 	return nil
+}
+
+// functionHandler returns an EventHandler that runs the registered step for a
+// function_executed event and completes it, or nil when no step matches.
+func (r *Router) functionHandler(ev *Event) (EventHandler, error) {
+	var fe FunctionExecuted
+	if err := ev.Decode(&fe); err != nil {
+		return nil, err
+	}
+
+	h, ok := lookup(r, r.functions, fe.Function.CallbackID)
+	if !ok {
+		return nil, nil
+	}
+
+	return func(ctx context.Context, _ *EventCallback, _ *Event) error {
+		outputs, runErr := callFunction(ctx, h, &fe)
+
+		c := r.functionClient(fe.BotAccessToken)
+		if runErr != nil {
+			msg := runErr.Error()
+			if errors.Is(runErr, errFunctionPanicked) {
+				msg = "internal error" // the panic and its stack go to the log and OnError, not to Slack
+			}
+
+			if err := c.FailFunction(ctx, fe.FunctionExecutionID, msg); err != nil {
+				return errors.Join(runErr, err)
+			}
+
+			return runErr
+		}
+
+		return c.CompleteFunction(ctx, fe.FunctionExecutionID, outputs)
+	}, nil
+}
+
+var errFunctionPanicked = errors.New("function handler panicked")
+
+// callFunction runs h, turning a panic into an error so the step is still completed.
+func callFunction(ctx context.Context, h FunctionHandler, fe *FunctionExecuted) (map[string]any, error) {
+	var out map[string]any
+
+	err := func() (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("%w: %v\n%s", errFunctionPanicked, p, debug.Stack())
+			}
+		}()
+
+		out, err = h(ctx, fe)
+
+		return err
+	}()
+
+	return out, err
 }
 
 // HandleInteraction dispatches an interactive payload (the JSON, not the
