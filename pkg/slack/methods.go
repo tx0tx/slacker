@@ -51,10 +51,8 @@ type PostMessageResponse struct {
 
 // PostMessage validates the blocks against Block Kit's limits for messages and sends msg.
 func (c *Client) PostMessage(ctx context.Context, msg *Message) (*PostMessageResponse, error) {
-	if len(msg.Blocks) > 0 {
-		if err := blockkit.ValidateBlocks(blockkit.SurfaceMessage, msg.Blocks); err != nil {
-			return nil, fmt.Errorf("slack: chat.postMessage: %w", err)
-		}
+	if err := validateMessage("chat.postMessage", msg); err != nil {
+		return nil, err
 	}
 	var out PostMessageResponse
 	if err := c.Call(ctx, "chat.postMessage", msg, &out); err != nil {
@@ -89,4 +87,83 @@ func (c *Client) view(ctx context.Context, method string, args map[string]any, v
 		return nil, err
 	}
 	return &out, nil
+}
+
+// UpdateMessage replaces the message at ts in msg.Channel (chat.update). Only the fields
+// set in msg change.
+func (c *Client) UpdateMessage(ctx context.Context, ts string, msg *Message) (*PostMessageResponse, error) {
+	if err := validateMessage("chat.update", msg); err != nil {
+		return nil, err
+	}
+	args := struct {
+		*Message
+		TS string `json:"ts"`
+	}{msg, ts}
+	var out PostMessageResponse
+	if err := c.Call(ctx, "chat.update", args, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteMessage deletes the message at ts in channel (chat.delete).
+func (c *Client) DeleteMessage(ctx context.Context, channel, ts string) error {
+	return c.Call(ctx, "chat.delete", map[string]string{"channel": channel, "ts": ts}, nil)
+}
+
+// PostEphemeralResponse is chat.postEphemeral's answer.
+type PostEphemeralResponse struct {
+	Response
+	MessageTS string `json:"message_ts"`
+}
+
+// PostEphemeral shows msg to user only, in msg.Channel (chat.postEphemeral).
+func (c *Client) PostEphemeral(ctx context.Context, user string, msg *Message) (*PostEphemeralResponse, error) {
+	if err := validateMessage("chat.postEphemeral", msg); err != nil {
+		return nil, err
+	}
+	args := struct {
+		*Message
+		User string `json:"user"`
+	}{msg, user}
+	var out PostEphemeralResponse
+	if err := c.Call(ctx, "chat.postEphemeral", args, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func validateMessage(method string, msg *Message) error {
+	if len(msg.Blocks) == 0 {
+		return nil
+	}
+	if err := blockkit.ValidateBlocks(blockkit.SurfaceMessage, msg.Blocks); err != nil {
+		return fmt.Errorf("slack: %s: %w", method, err)
+	}
+	return nil
+}
+
+// UpdateView replaces the view viewID (views.update). A non-empty hash makes Slack refuse
+// the update if the view changed since that hash was issued.
+func (c *Client) UpdateView(ctx context.Context, viewID, hash string, view *blockkit.View) (*ViewResponse, error) {
+	args := map[string]any{"view_id": viewID}
+	if hash != "" {
+		args["hash"] = hash
+	}
+	return c.view(ctx, "views.update", args, view)
+}
+
+// PushView pushes a view onto the modal stack in reply to a trigger_id (views.push).
+func (c *Client) PushView(ctx context.Context, triggerID string, view *blockkit.View) (*ViewResponse, error) {
+	return c.view(ctx, "views.push", map[string]any{"trigger_id": triggerID}, view)
+}
+
+// AddReaction adds the emoji name (without colons) to the message at ts (reactions.add).
+func (c *Client) AddReaction(ctx context.Context, channel, ts, name string) error {
+	return c.Call(ctx, "reactions.add", map[string]string{"channel": channel, "timestamp": ts, "name": name}, nil)
+}
+
+// RemoveReaction removes the emoji name from the message at ts (reactions.remove).
+func (c *Client) RemoveReaction(ctx context.Context, channel, ts, name string) error {
+	return c.Call(ctx, "reactions.remove", map[string]string{"channel": channel, "timestamp": ts, "name": name}, nil)
 }
