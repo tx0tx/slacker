@@ -86,6 +86,21 @@ quota at once, then waits for it to refill (`slack.WithoutPacing()` turns this o
 `slack.NewWebhook(url).Send(ctx, msg)`
 posts to an incoming webhook.
 
+## Install into a workspace (OAuth)
+
+```go
+bot, user, _ := a.Scopes()
+inst := oauth.New(oauth.Config{
+	ClientID: id, ClientSecret: secret, RedirectURL: "https://example.com/slack/oauth",
+	BotScopes: bot, UserScopes: user,
+}, func(ctx context.Context, in *oauth.Installation) error { return save(ctx, in) })
+http.Handle("/slack/install", inst.InstallHandler()) // state cookie, redirect to Slack
+http.Handle("/slack/oauth", inst.CallbackHandler())  // check state, exchange code, save
+
+// With app.TokenRotation(), tokens expire after 12 hours; this refreshes them 5 minutes early:
+c := slack.New("", slack.WithTokenSource(inst.RotatingToken(in.Bot, saveToken)))
+```
+
 ## Block Kit
 
 `blockkit` has typed builders for blocks, elements, composition objects and surfaces, checks
@@ -101,6 +116,7 @@ Slack's documented limits locally (`ValidateBlocks`, `View.Validate`), and can a
 | `pkg/blockkit` | Block Kit types, builders, validation |
 | `pkg/events` | request signing, Events API, interactivity, slash commands, `Router` |
 | `pkg/socketmode` | Socket Mode client (ack, reconnect, backoff) |
+| `pkg/oauth` | OAuth v2 install flow, rotating tokens |
 | `pkg/manifest` | manifest types and validation generated from the JSON Schema |
 | `pkg/spec` | generated tables: methods, events, scopes per token type |
 

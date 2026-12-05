@@ -271,7 +271,8 @@ func RedirectURLs(urls ...string) Option {
 	return func(a *App) { a.cfg.RedirectURLs = append(a.cfg.RedirectURLs, urls...) }
 }
 
-// TokenRotation turns on token rotation.
+// TokenRotation turns on token rotation: access tokens then expire after twelve hours.
+// Refresh them with oauth.Installer.RotatingToken passed to slack.WithTokenSource.
 func TokenRotation() Option { return func(a *App) { a.cfg.TokenRotation = true } }
 
 // OrgDeploy makes the app installable on an Enterprise Grid organisation.
