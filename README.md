@@ -71,6 +71,14 @@ var out struct{ slack.Response; Channels []json.RawMessage `json:"channels"` }
 err = c.Call(ctx, "conversations.list", map[string]string{"limit": "100"}, &out)
 ```
 
+Typed helpers cover `PostMessage`, `UpdateMessage`, `DeleteMessage`, `PostEphemeral`,
+`OpenView`, `PushView`, `UpdateView`, `PublishView`, `AddReaction`, `RemoveReaction` and
+`UploadFile` (Slack's three-step upload). Cursor-paginated methods iterate:
+
+```go
+for ch, err := range slack.Items[Channel](ctx, c, "conversations.list", nil, "channels") { … }
+```
+
 HTTP 429 is retried after `Retry-After` using [`tx0tx/retry`](https://github.com/tx0tx/retry)
 (`slack.WithRetryPolicy` takes your own `*retry.Policy`); failures are `*slack.APIError`,
 `*slack.RateLimitedError` or `*slack.HTTPError`. Calls are paced by each method's documented rate-limit tier: a method may spend a minute's
