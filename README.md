@@ -120,6 +120,19 @@ c := slack.New("", slack.WithTokenSource(inst.RotatingToken(in.Bot, saveToken)))
 Slack's documented limits locally (`ValidateBlocks`, `View.Validate`), and can ask Slack with
 `blockkit.Validate(ctx, client, blocks)` (the `blocks.validate` method).
 
+## Testing
+
+```go
+srv := slacktest.NewServer(t)                 // fake Web API; every method answers ok
+srv.Reply("conversations.info", `{"ok":true,"channel":{"id":"C1"}}`)
+c := srv.Client()                             // points at srv, pacing off
+// ... run your code with c ...
+srv.Calls("chat.postMessage")                 // forms sent, in order
+
+h := a.HTTPHandler(secret)
+h.ServeHTTP(rec, slacktest.EventRequest(secret, map[string]any{"type": "app_mention", "text": "hi"}))
+```
+
 ## Packages
 
 | Package | What |
@@ -130,6 +143,7 @@ Slack's documented limits locally (`ValidateBlocks`, `View.Validate`), and can a
 | `pkg/events` | request signing, Events API, interactivity, slash commands, `Router` |
 | `pkg/socketmode` | Socket Mode client (ack, reconnect, backoff) |
 | `pkg/oauth` | OAuth v2 install flow, rotating tokens |
+| `pkg/slacktest` | fake Web API server, signed request helpers for tests |
 | `pkg/manifest` | manifest types and validation generated from the JSON Schema |
 | `pkg/spec` | generated tables: methods, events, scopes per token type |
 
