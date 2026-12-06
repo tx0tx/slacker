@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/tx0tx/retry/pkg/retry"
 
 	"github.com/tx0tx/slacker/pkg/events"
 )
@@ -24,6 +25,7 @@ const (
 	defaultHTTPTimeout = 10 * time.Second
 	defaultMinBackoff  = time.Second
 	defaultMaxBackoff  = 30 * time.Second
+	stableAfter        = time.Minute
 	defaultConcurrency = 10
 	defaultIdleTimeout = 2 * time.Minute
 	dialTimeout        = 10 * time.Second
@@ -66,7 +68,8 @@ func WithAPIURL(u string) Option { return func(c *Client) { c.apiURL = u } }
 // WithHTTPClient sets the client used for apps.connections.open.
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.httpc = h } }
 
-// WithBackoff sets the reconnect delay bounds (exponential, full jitter).
+// WithBackoff sets the reconnect delay bounds (exponential, full jitter). A
+// minimum of zero or less reconnects without waiting.
 func WithBackoff(minDelay, maxDelay time.Duration) Option {
 	return func(c *Client) { c.minBackoff, c.maxBackoff = minDelay, maxDelay }
 }
@@ -125,75 +128,55 @@ type ack struct {
 // Run keeps a Socket Mode connection alive until ctx is done, then waits for
 // in-flight handlers and returns ctx.Err(). It returns early only with an
 // *APIError for a credential problem that retrying cannot fix.
+//
+// Reconnects wait with exponential backoff and full jitter (see WithBackoff),
+// at least as long as Slack's Retry-After, using github.com/tx0tx/retry. A
+// connection that stayed up for stableAfter resets the backoff.
 func (c *Client) Run(ctx context.Context) error {
 	defer c.wg.Wait()
 
-	attempt := 0
+	err := retry.Forever(ctx, c.connect, c.backoff(), retry.StableAfter(stableAfter))
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		return apiErr
+	}
 
-	for ctx.Err() == nil {
+	return err //nolint:wrapcheck // callers compare against the context's own error
+}
+
+// backoff is the reconnect wait: none when the minimum is not positive.
+func (c *Client) backoff() retry.Option {
+	if c.minBackoff <= 0 {
+		return retry.NoBackoff()
+	}
+
+	return retry.Backoff(c.minBackoff, max(c.maxBackoff, c.minBackoff))
+}
+
+// connect opens a connection and serves it, reconnecting at once while Slack
+// asks for that. It returns the error that ended the last attempt, marked with
+// Slack's Retry-After, or marked permanent for a credential problem.
+func (c *Client) connect(ctx context.Context) error {
+	for {
 		wsURL, retryAfter, err := c.openConnection(ctx)
 		if err != nil {
-			var apiErr *APIError
-			if errors.As(err, &apiErr) && apiErr.Fatal() {
-				return err
+			if apiErr, ok := errors.AsType[*APIError](err); ok && apiErr.Fatal() {
+				return retry.Permanent(err) //nolint:wrapcheck // a mark on our own error
 			}
 
 			c.log.WarnContext(ctx, "socket mode: open connection failed", slog.Any("error", err))
 
-			if !c.sleep(ctx, c.delay(attempt, retryAfter)) {
-				break
-			}
-
-			attempt++
-
-			continue
+			return retry.After(err, retryAfter) //nolint:wrapcheck // a hint wrapper around our own error
 		}
 
-		out := c.session(ctx, wsURL)
-		if out.hello {
-			attempt = 0
+		if !c.session(ctx, wsURL) {
+			return errConnectionEnded
 		}
-
-		if out.immediate || ctx.Err() != nil {
-			continue
-		}
-
-		if !c.sleep(ctx, c.delay(attempt, 0)) {
-			break
-		}
-
-		attempt++
-	}
-
-	return ctx.Err() //nolint:wrapcheck // callers compare against the context's own error
-}
-
-// sleep waits for d or ctx; it reports whether the full wait elapsed.
-func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-
-	t := time.NewTimer(d)
-	defer t.Stop()
-
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
 	}
 }
 
-type sessionResult struct {
-	hello     bool // Slack greeted us, so the link worked
-	immediate bool // reconnect without waiting (Slack asked us to)
-}
-
-// session runs one websocket connection until it ends.
-func (c *Client) session(ctx context.Context, wsURL string) sessionResult {
-	var out sessionResult
-
+// session runs one websocket connection until it ends. It reports whether
+// Slack asked for a reconnect, which should follow without a wait.
+func (c *Client) session(ctx context.Context, wsURL string) bool {
 	if c.debug {
 		wsURL += "&debug_reconnects=true"
 	}
@@ -210,7 +193,7 @@ func (c *Client) session(ctx context.Context, wsURL string) sessionResult {
 	if err != nil {
 		c.log.WarnContext(ctx, "socket mode: dial failed", slog.Any("error", err))
 
-		return out
+		return false
 	}
 
 	conn.SetReadLimit(readLimit)
@@ -234,7 +217,7 @@ func (c *Client) session(ctx context.Context, wsURL string) sessionResult {
 				c.log.WarnContext(ctx, "socket mode: read failed", slog.Any("error", rerr))
 			}
 
-			return out
+			return false
 		}
 
 		activity.Store(time.Now().UnixNano())
@@ -247,14 +230,11 @@ func (c *Client) session(ctx context.Context, wsURL string) sessionResult {
 		}
 
 		switch env.Type {
-		case "hello":
-			out.hello = true
+		case "hello": // the link works; nothing to answer
 		case "disconnect":
 			c.log.InfoContext(ctx, "socket mode: disconnect requested", slog.String("reason", env.Reason))
 
-			out.immediate = true
-
-			return out
+			return true
 		default:
 			c.spawn(ctx, w, &env)
 		}
