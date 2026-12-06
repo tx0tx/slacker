@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,6 +18,10 @@ var (
 	ErrRateLimited = errors.New("socketmode: rate limited")
 	// ErrNoURL means Slack reported success without a websocket URL.
 	ErrNoURL = errors.New("socketmode: no websocket URL in response")
+
+	// errConnectionEnded is why a connection that Slack did not ask to cycle is
+	// followed by a backoff.
+	errConnectionEnded = errors.New("socketmode: connection ended")
 )
 
 // APIError is an error code returned by apps.connections.open.
@@ -92,23 +95,4 @@ func (c *Client) openConnection(ctx context.Context) (string, time.Duration, err
 	}
 
 	return or.URL, 0, nil
-}
-
-// delay returns the wait before reconnect attempt n: exponential with full
-// jitter, or Slack's Retry-After when that is longer.
-func (c *Client) delay(attempt int, retryAfter time.Duration) time.Duration {
-	ceiling := c.minBackoff
-
-	for i := 0; i < attempt && ceiling < c.maxBackoff; i++ {
-		ceiling *= 2
-	}
-
-	ceiling = min(ceiling, c.maxBackoff)
-
-	var d time.Duration
-	if ceiling > 0 {
-		d = time.Duration(rand.Int64N(int64(ceiling) + 1)) //nolint:gosec // jitter, not security
-	}
-
-	return max(d, retryAfter)
 }
