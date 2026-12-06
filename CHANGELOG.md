@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.3.0](https://github.com/tx0tx/slacker/compare/v0.2.0...v0.3.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **slack:** after retries, the error is a *retry.Exhausted that unwraps to *RateLimitedError; errors.Is(err, ErrRateLimited) and errors.As still match. A Retry-After over 30 seconds ends the retry.
+* **events:** event, block action, shortcut and view_closed handler errors no longer reach the transport (HTTP 500 / Socket Mode log); they go to the logger and events.WithOnError.
+
+### refactor
+
+* **slack:** retry rate-limited calls with tx0tx/retry ([d7f7810](https://github.com/tx0tx/slacker/commit/d7f781075863c84f66212976e28ed80d8f7b6af2))
+
+
+### Features
+
+* **app:** declare custom workflow steps in the manifest ([89f0fa5](https://github.com/tx0tx/slacker/commit/89f0fa58a90d9c331ba3cfaf4a37ba4f8d2012b4))
+* **events:** acknowledge first and run handlers in the background ([f7ab99a](https://github.com/tx0tx/slacker/commit/f7ab99aa941895690b2e47a407f2ffadbb72427d))
+* **oauth:** add the OAuth v2 install flow and rotating tokens ([13a0620](https://github.com/tx0tx/slacker/commit/13a0620cef4d7f2e5bc20e17ce18fb46768e5fdb))
+* **slack:** add typed message, view and reaction methods, file upload and pagination ([4c3242f](https://github.com/tx0tx/slacker/commit/4c3242fdcd7c603bc99a86018d3e4f9cfc164e2d))
+* **slack:** pace calls by documented rate-limit tier ([2688fa8](https://github.com/tx0tx/slacker/commit/2688fa87951b04efe9fe80dd0afb9f7de2db74f3))
+* **slacktest:** add a fake Web API server and signed request helpers ([1d06115](https://github.com/tx0tx/slacker/commit/1d06115100dcf1485886d40bf1445495575e43c8))
+* support AI assistant threads and custom workflow steps ([57429d6](https://github.com/tx0tx/slacker/commit/57429d6763c25b5826cefe37b741fd477130fd25))
+
 ## [0.2.0](https://github.com/tx0tx/slacker/compare/v0.1.0...v0.2.0) (2026-12-04)
 
 
