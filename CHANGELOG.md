@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.1](https://github.com/tx0tx/slacker/compare/v0.3.0...v0.3.1) (2026-12-20)
+
+
+### Features
+
+* **socketmode:** log connected, with Slack's connection count, on hello ([#28](https://github.com/tx0tx/slacker/issues/28)) ([0d884b9](https://github.com/tx0tx/slacker/commit/0d884b94afbda1ca704caa2239aeb0237a57ca1f))
+
+
+### Bug Fixes
+
+* **deps:** build with go1.27.5 for the net/http and encoding/json fixes ([#29](https://github.com/tx0tx/slacker/issues/29)) ([2d317fa](https://github.com/tx0tx/slacker/commit/2d317fafa99eed233f10d0b2d90cc72ceb13ae08))
+
 ## [0.3.0](https://github.com/tx0tx/slacker/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 
