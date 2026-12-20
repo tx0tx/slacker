@@ -118,6 +118,7 @@ type envelope struct {
 	RetryAttempt           int             `json:"retry_attempt"`
 	RetryReason            string          `json:"retry_reason"`
 	Reason                 string          `json:"reason"`
+	NumConnections         int             `json:"num_connections"`
 }
 
 type ack struct {
@@ -231,6 +232,7 @@ func (c *Client) session(ctx context.Context, wsURL string) bool {
 
 		switch env.Type {
 		case "hello": // the link works; nothing to answer
+			c.log.InfoContext(ctx, "socket mode: connected", slog.Int("num_connections", env.NumConnections))
 		case "disconnect":
 			c.log.InfoContext(ctx, "socket mode: disconnect requested", slog.String("reason", env.Reason))
 
