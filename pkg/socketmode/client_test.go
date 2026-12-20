@@ -1,12 +1,15 @@
 package socketmode_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -436,5 +439,71 @@ func TestRetryAttemptReachesEventHandler(t *testing.T) {
 
 	if err := r.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// logSink is a log sink the client's goroutines write while the test waits: seen closes once a line contains want.
+type logSink struct {
+	mu   sync.Mutex
+	b    bytes.Buffer
+	want string
+	seen chan struct{}
+	once sync.Once
+}
+
+func (l *logSink) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if bytes.Contains(p, []byte(l.want)) {
+		l.once.Do(func() { close(l.seen) })
+	}
+
+	return l.b.Write(p)
+}
+
+func (l *logSink) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.b.String()
+}
+
+func TestHelloIsLoggedAsConnected(t *testing.T) {
+	f := newFakeSlack(t)
+
+	f.wsScript = func(_ int32, ctx context.Context, c *websocket.Conn) {
+		_ = sendJSON(ctx, c, map[string]any{"type": "hello", "num_connections": 2, "connection_info": map[string]any{"app_id": "A0TEST"}})
+
+		<-f.done
+	}
+
+	logs := &logSink{want: `"msg":"socket mode: connected"`, seen: make(chan struct{})}
+
+	c := socketmode.New("xapp-test", &recorder{},
+		socketmode.WithAPIURL(f.apiURL()),
+		socketmode.WithBackoff(time.Millisecond, 5*time.Millisecond),
+		socketmode.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := runClient(ctx, c)
+
+	select {
+	case <-logs.seen:
+	case <-time.After(guard):
+		t.Fatalf("no connected log: %s", logs.String())
+	}
+
+	cancel()
+	waitErr(t, errc)
+
+	got := logs.String()
+	if !strings.Contains(got, `"level":"INFO"`) || !strings.Contains(got, `"num_connections":2`) {
+		t.Fatalf("connected log = %s", got)
+	}
+
+	if strings.Contains(got, "xapp-test") {
+		t.Fatal("the app token was logged")
 	}
 }
